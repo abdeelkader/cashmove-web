@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Owner">
+<meta name="theme-color" content="#0d0f16">
+<title>CashMove Owner</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.big{font-size:clamp(34px,11vw,56px);font-weight:800;letter-spacing:-.03em;line-height:1.1}
+.kp{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}.kp div{background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:13px;color:var(--mut);font-size:12px}.kp b{display:block;color:var(--tx);font-size:20px}
+.bars{display:flex;gap:3px;height:120px;align-items:flex-end;margin-top:14px}.bars div{flex:1;background:var(--acc);border-radius:4px 4px 0 0;min-height:2px}
+.ax{display:flex;justify-content:space-between;color:var(--mut);font-size:11px;margin-top:4px}
+</style></head><body>
+<div id="login" hidden></div>
+<div id="app" hidden>
+<header><div class="hd"><h1 id="title">Owner</h1><span class="pill" id="net"></span><button id="out">Log out</button></div><div class="tabs" id="tabs"></div></header>
+<main id="main"></main>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script src="cloud-config.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="common.js"></script>
+<script>
+$("login").innerHTML=LOGIN("Owner");
+let data=null,updated=0,days={},unsub=[],view="sales",range=1,signed=false;
+const VIEWS=[["sales","Sales"],["open","Open tables"],["credit","Credit"],["log","Activity"],["menu","Menu"]];
+const cur=()=>data&&data.CFG.cur||"DH",money=v=>(+v||0).toLocaleString("en-US",{maximumFractionDigits:2})+" "+cur();
+const p2=n=>String(n).padStart(2,"0"),dk=d=>d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate());
+const posNow=()=>new Date(Date.now()+(+(data&&data.CFG.clockOff)||0)*36e5);
+const when=ts=>new Date(ts).toLocaleString("en-GB",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});
+
+cloud(ref=>{unsub.forEach(f=>f());unsub=[];data=null;days={};updated=0;signed=!!ref;if(!ref)return;
+ const bad=e=>toast("Sync error: "+(e.code||e.message));
+ unsub.push(ref.onSnapshot(s=>{const x=s.data();if(x&&x.d){data=JSON.parse(x.d);updated=x.updated||0}render()},bad));
+ unsub.push(ref.collection("days").orderBy("date","desc").limit(31).onSnapshot(q=>{days={};q.forEach(d=>{const x=d.data();days[x.date]=x.sales||[]});render()},bad));
+ render()});
+
+function salesIn(n){const list=[];for(let i=0;i<n;i++){const d=posNow();d.setDate(d.getDate()-i);list.push(...(days[dk(d)]||[]))}return list.sort((a,b)=>b.ts-a.ts)}
+const group=(a,key,val)=>{const o={};a.forEach(x=>{const k=key(x);o[k]=(o[k]||0)+val(x)});return Object.entries(o).sort((x,y)=>y[1]-x[1])};
+const sum=a=>a.reduce((x,s)=>x+s.total,0);
+const card=(t,h,empty)=>`<div class="card"><h2>${t}</h2>${h||`<p class="mut">${empty||"Nothing yet."}</p>`}</div>`;
+const row=(a,b,sub)=>`<div class="row"><div>${a}${sub?`<div class="mut">${sub}</div>`:""}</div><b>${b}</b></div>`;
+
+const V={
+ sales(){const s=salesIn(range),tot=sum(s),items=s.flatMap(x=>x.items);
+  const buckets=[];if(range==1){for(let h=0;h<24;h++)buckets.push(sum(s.filter(x=>new Date(x.ts).getHours()==h)))}else for(let i=range-1;i>=0;i--){const d=posNow();d.setDate(d.getDate()-i);buckets.push(sum(days[dk(d)]||[]))}
+  const mx=Math.max(1,...buckets),first=posNow();first.setDate(first.getDate()-range+1);
+  return `<div class="wrap" style="margin-bottom:12px">${[[1,"Today"],[7,"7 days"],[30,"30 days"]].map(r=>`<button class="${range==r[0]?"on":""}" data-range="${r[0]}">${r[1]}</button>`).join("")}</div>
+  <div class="card"><h2>Revenue</h2><div class="big">${money(tot)}</div><div class="bars">${buckets.map(v=>`<div style="height:${v/mx*100}%" title="${money(v)}"></div>`).join("")}</div><div class="ax">${range==1?"<span>00h</span><span>12h</span><span>23h</span>":`<span>${p2(first.getDate())}/${p2(first.getMonth()+1)}</span><span>Today</span>`}</div></div>
+  <div class="kp"><div><b>${s.length}</b>Payments</div><div><b>${money(s.length?tot/s.length:0)}</b>Average ticket</div><div><b>${money(sum(s.filter(x=>x.method=="cash")))}</b>Cash</div><div><b>${money(sum(s.filter(x=>x.method=="card")))}</b>Card</div><div><b>${money(s.reduce((a,x)=>a+(x.tip||0),0))}</b>Tips</div><div><b>${s.filter(x=>x.disc).length}</b>Discounted orders</div></div>`
+  +card("Top items",group(items,i=>i.n,i=>i.q).slice(0,10).map(([n,q])=>row(esc(n),q+"×")).join(""))
+  +card("By staff",group(s,x=>x.staff,x=>x.total).map(([n,v])=>row(esc(n),money(v))).join(""))
+  +card("Payments",s.slice(0,100).map(x=>row(`#${esc(x.no||"-")} · ${x.table==="-"?"Manual":"T"+esc(x.table)} · ${esc(x.staff)}`,money(x.total),`${when(x.ts)} · ${esc(x.method)}${x.disc?" · −"+esc(x.disc)+"%":""}<br>${x.items.map(i=>esc(i.q+"× "+i.n)).join(", ")}`)).join("")+(s.length>100?`<p class="mut">Latest 100 of ${s.length}. The CSV has all.</p>`:""))
+  +(s.length?`<button data-csv style="width:100%">Export CSV</button>`:"")},
+ open(){const t=data.T.filter(t=>t.lines.length),val=t=>{const s=t.lines.reduce((a,l)=>a+l.p*l.q,0)*(1-(t.disc||0)/100);return s*(1+(t.tip||0)/100)};
+  return `<div class="card"><h2>Open orders value</h2><div class="big">${money(t.reduce((a,x)=>a+val(x),0))}</div><p class="mut">${t.length} of ${data.T.length} tables</p></div>`+t.map(x=>card(`Table ${x.id} · ${esc(data.RM[x.r]?data.RM[x.r].n:"")}${x.since?" · "+Math.max(0,Math.round((Date.now()-x.since)/6e4))+" min":""}`,x.lines.map(l=>row(esc(l.q+"× "+l.n),money(l.p*l.q),esc([l.opt,l.note].filter(Boolean).join(" · ")))).join("")+row("<b>Total</b>",money(val(x))))).join("")},
+ credit(){const open=(data.CFG.credit||[]).filter(e=>!e.done),by=group(open,e=>e.name.trim(),e=>e.total);
+  return `<div class="card"><h2>Customers owe you</h2><div class="big">${money(open.reduce((a,e)=>a+e.total,0))}</div></div>`+card("By customer",by.map(([n,v])=>row(esc(n),money(v),open.filter(e=>e.name.trim()==n).map(e=>when(e.ts)+" · "+money(e.total)).join("<br>"))).join(""),"Nobody owes you money.")},
+ log(){return card("Voids, discounts, credit, day close",(data.LOG||[]).slice(-150).reverse().map(e=>row(esc(e.t),"",esc(e.u)+" · "+when(e.ts))).join(""))},
+ menu(){return Object.keys(data.CAT).map(c=>card(esc(c),data.M.filter(m=>m.c==c).map(m=>row(esc(m.n),money(m.p))).join(""))).join("")+card("Staff",(data.USERS||[]).map(u=>row(esc(u.name),esc(u.role))).join(""))}
+};
+function render(){if(!signed)return;
+ const age=Math.round((Date.now()-updated)/6e4),net=$("net");net.className="pill "+(updated&&Date.now()-updated<150000?"ok":"bad");
+ net.textContent=!updated?"No data":age<3?"POS live":"Seen "+(age<60?age+" min":age<1440?Math.round(age/60)+" h":Math.round(age/1440)+" d")+" ago";
+ $("title").textContent=data?data.CFG.name:"Owner";
+ $("tabs").innerHTML=VIEWS.map(v=>`<button class="${v[0]==view?"on":""}" data-view="${v[0]}">${v[1]}</button>`).join("");
+ $("main").innerHTML=data?V[view]():`<p class="mut">No data yet. Open the main POS and sign in with the ☁ button.</p>`}
+$("tabs").onclick=e=>{const b=e.target.closest("[data-view]");if(b){view=b.dataset.view;render();scrollTo(0,0)}};
+$("main").onclick=e=>{const b=e.target.closest("button");if(!b)return;
+ if(b.dataset.range){range=+b.dataset.range;return render()}
+ if(b.dataset.csv!==undefined){const q=v=>{let s=String(v);if(/^[=+\-@]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+  const rows=[["date","order","table","staff","method","total","tip","items"],...salesIn(range).map(x=>[new Date(x.ts).toISOString(),x.no,x.table,x.staff,x.method,x.total.toFixed(2),(x.tip||0).toFixed(2),x.items.map(i=>i.q+"x "+i.n).join("; ")])];
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(q).join(",")).join("\n")],{type:"text/csv"}));a.download="sales.csv";a.click()}};
+$("out").onclick=()=>{if(confirm("Sign out of this phone?"))firebase.auth().signOut()};
+setInterval(render,30000);
+</script></body></html>

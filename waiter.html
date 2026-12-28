@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Waiter">
+<meta name="theme-color" content="#0d0f16">
+<title>CashMove Waiter</title>
+<link rel="stylesheet" href="common.css">
+<style>
+.tables{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:10px}
+.tables button{height:84px;font-weight:800;font-size:20px;border:2px solid #313650;background:#20243a}
+.tables button small{display:block;font-size:11px;font-weight:500;color:var(--mut)}
+.tables button.busy{background:#54410f;border-color:var(--yel);color:#ffd77a}.tables button.ready{background:#0f4a34;border-color:var(--grn);color:#7bf0b8}
+.dishes{display:grid;grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:10px}
+.dishes button{min-height:80px;text-align:left;border-top:4px solid var(--c);display:flex;flex-direction:column;justify-content:space-between;gap:6px}
+.q{display:flex;gap:6px;align-items:center}.q button{width:44px;padding:0;font-size:20px}
+.bar{position:fixed;left:0;right:0;bottom:0;background:#0d0f16;border-top:1px solid var(--line);padding:10px 14px calc(10px + env(safe-area-inset-bottom));z-index:6}
+.bar button{width:100%;min-height:54px;font-weight:800;font-size:17px}
+dialog{margin:auto;width:min(440px,94vw);max-height:88vh;border:1px solid var(--line);border-radius:18px;background:var(--pan);color:var(--tx);padding:18px}dialog::backdrop{background:#000c}
+</style></head><body>
+<div id="login" hidden></div>
+<div id="app" hidden>
+<header><div class="hd"><button id="back" hidden aria-label="Back">←</button><h1 id="title">Tables</h1><span class="pill" id="net"></span><button id="who"></button></div><div class="tabs" id="tabs"></div></header>
+<main id="main"></main>
+<div class="bar" id="bar" hidden><button class="on" id="send"></button></div>
+</div>
+<dialog id="dlg"></dialog><div class="toast" id="toast" role="status"></div>
+<script src="cloud-config.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="common.js"></script>
+<script>
+$("login").innerHTML=LOGIN("Waiter");
+/* data = menu, tables and open orders sent by the main POS */
+let data=null,base=null,unsub=null,updated=0,who=load("w.who",""),room=0,table=null,cat="";
+let drafts=load("w.drafts",{}),out=load("w.out",[]);const sending={};
+const cur=()=>data&&data.CFG.cur||"DH",money=v=>(+v).toFixed(2)+" "+cur();
+const draft=()=>drafts[table]||(drafts[table]={lines:[],al:[]});
+const saveD=()=>keep("w.drafts",drafts);
+const online=()=>navigator.onLine&&Date.now()-updated<150000;
+
+cloud(ref=>{base=ref;if(unsub)unsub();unsub=null;data=null;updated=0;if(!ref)return;
+ unsub=ref.onSnapshot(s=>{const x=s.data();if(x&&x.d){data=JSON.parse(x.d);updated=x.updated||0;
+   const seen=data.seen||[];out=out.filter(o=>!seen.includes(o.id));keep("w.out",out)}render();flush()},
+  e=>toast("Sync error: "+(e.code||e.message)));render()});
+
+/* an order stays in the outbox until the POS confirms it */
+function flush(){if(!base)return;out.filter(o=>!o.up&&!sending[o.id]).forEach(o=>{sending[o.id]=1;const{up,...doc}=o;
+ base.collection("orders").doc(o.id).set(doc).then(()=>{const x=out.find(q=>q.id==o.id);if(x){x.up=1;keep("w.out",out);render()}})
+ .catch(e=>toast("Not sent: "+(e.code||e.message))).finally(()=>delete sending[o.id])})}
+
+const groups=m=>((data.CAT[m.c]&&data.CAT[m.c][2])||[]).filter(g=>g.c.length&&!(m.nv&&/viand/i.test(g.n)));
+function addLine(m,opt,note){const d=draft(),f=d.lines.find(l=>l.n==m.n&&l.opt==opt&&l.note==note);if(f)f.q++;else d.lines.push({n:m.n,p:m.p,q:1,c:1,opt,note,a:m.a||[]});saveD();render();toast(m.n+" added")}
+function pick(m){const gs=groups(m),dl=$("dlg"),sel=gs.map(()=>new Set());let note="";
+ if(!gs.length)return addLine(m,"","");
+ const draw=()=>{dl.innerHTML=`<h3>${esc(m.n)}</h3>${gs.map((g,i)=>`<p style="margin:14px 0 6px"><b>${esc(g.n)}</b> <span class="mu mut">${g.m?"choose any":"choose one"}</span></p><div class="wrap">${g.c.map((c,j)=>`<button class="${sel[i].has(c)?"on":""}" data-g="${i}" data-c="${j}">${esc(c)}</button>`).join("")}</div>`).join("")}<input id="nt" placeholder="Note for kitchen" maxlength="80" style="margin-top:14px" value="${esc(note)}"><p class="err" id="perr"></p><div class="wrap"><button class="on" id="ok">Add</button><button id="no">Cancel</button></div>`;
+  $("nt").oninput=e=>note=e.target.value;
+  dl.querySelectorAll("[data-g]").forEach(b=>b.onclick=()=>{const i=+b.dataset.g,c=gs[i].c[+b.dataset.c],s=sel[i];if(s.has(c))s.delete(c);else{if(!gs[i].m)s.clear();s.add(c)}const y=dl.scrollTop;draw();dl.scrollTop=y});
+  $("no").onclick=()=>dl.close();
+  $("ok").onclick=()=>{const miss=gs.find((g,i)=>!g.m&&!sel[i].size);if(miss)return $("perr").textContent="Choose: "+miss.n;dl.close();addLine(m,gs.map((g,i)=>sel[i].size?g.n+": "+g.c.filter(c=>sel[i].has(c)).join(", "):"").filter(Boolean).join(" · "),note.trim())}};
+ draw();dl.showModal()}
+
+const lineH=(l,extra)=>`<div class="row"><div><b>${l.q} × ${esc(l.n)}</b><div class="mut">${esc([l.opt,l.note].filter(Boolean).join(" · "))}</div></div>${extra}</div>`;
+function render(){
+ if(!base)return;
+ const n=out.filter(o=>!o.up).length,net=$("net");
+ net.className="pill "+(online()&&!n?"ok":"bad");net.textContent=n?n+" waiting":online()?"POS linked":"POS offline";
+ $("who").textContent=who||"Name";$("back").hidden=table===null;
+ const t=data&&data.T.find(x=>x.id==table);
+ if(table!==null&&data&&!t)table=null;
+ $("bar").hidden=true;
+ if(!data){$("tabs").innerHTML="";$("main").innerHTML=`<p class="mut">Waiting for the main POS. Open it and sign in with the ☁ button.</p>`;return}
+ if(!who){$("title").textContent="Who are you?";$("tabs").innerHTML="";const us=data.USERS||[];
+  $("main").innerHTML=`<div class="wrap">${us.map(u=>`<button data-who="${esc(u.name)}">${esc(u.name)}</button>`).join("")||'<input id="nm" placeholder="Your name" maxlength="24"><button class="on" id="nmok">Continue</button>'}</div>`;return}
+ if(table===null){$("title").textContent="Tables";if(!data.RM[room])room=0;
+  $("tabs").innerHTML=data.RM.map((r,i)=>`<button class="${i==room?"on":""}" data-room="${i}">${esc(r.n)}</button>`).join("");
+  $("main").innerHTML=`<div class="tables">${data.T.filter(x=>x.r==room).map(x=>{const mine=drafts[x.id]&&drafts[x.id].lines.length,wait=out.some(o=>o.table==x.id),busy=x.lines.length||wait;
+   return `<button class="${x.ready?"ready":busy?"busy":""}" data-t="${x.id}">T${x.id}<small>${x.ready?"Ready":mine?"Draft":wait?"Sent":busy?"Ordering":"Free"}</small></button>`}).join("")}</div>`;return}
+ const cats=Object.keys(data.CAT);if(!cats.includes(cat))cat=cats[0];
+ const d=draft(),pend=out.filter(o=>o.table==table).flatMap(o=>o.lines),sent=[...t.lines,...pend];
+ $("title").textContent="Table "+table;
+ $("tabs").innerHTML=cats.map(c=>`<button class="${c==cat?"on":""}" data-cat="${esc(c)}">${esc(c)}</button>`).join("");
+ $("main").innerHTML=`<div class="dishes">${data.M.map((m,i)=>m.c==cat?`<button data-i="${i}" style="--c:${esc(data.CAT[cat][0])}"><b>${esc(m.n)}</b><span>${money(m.p)}</span></button>`:"").join("")}</div>
+ <div class="card" style="margin-top:14px"><h2>New items</h2>${d.lines.map((l,i)=>lineH(l,`<div class="q"><button data-m="${i}" aria-label="Less">−</button><button data-p="${i}" aria-label="More">+</button><button data-n="${i}" aria-label="Note">✎</button></div>`)).join("")||'<p class="mut">Tap a dish to add it.</p>'}
+ <p class="mut" style="margin:12px 0 6px">Allergies</p><div class="wrap">${["gluten","dairy","egg","fish"].map(a=>`<button class="${d.al.includes(a)?"on":""}" data-al="${a}">${a}</button>`).join("")}</div></div>
+ ${sent.length?`<div class="card"><h2>Already sent</h2>${sent.map(l=>lineH(l,`<b>${money(l.p*l.q)}</b>`)).join("")}</div>`:""}`;
+ const q=d.lines.reduce((a,l)=>a+l.q,0);$("bar").hidden=false;$("send").disabled=!q;
+ $("send").textContent=q?`Send ${q} item${q>1?"s":""} · ${money(d.lines.reduce((a,l)=>a+l.p*l.q,0))}`:"Nothing to send"}
+
+$("main").onclick=e=>{const b=e.target.closest("button");if(!b)return;const D=b.dataset;
+ if(D.who!==undefined){who=D.who;keep("w.who",who)}
+ else if(b.id=="nmok"){who=$("nm").value.trim();keep("w.who",who)}
+ else if(D.t){table=+D.t;scrollTo(0,0)}
+ else if(D.i!==undefined)return pick(data.M[+D.i]);
+ else if(D.al){const d=draft();d.al=d.al.includes(D.al)?d.al.filter(a=>a!=D.al):[...d.al,D.al];saveD()}
+ else if(D.p!==undefined){draft().lines[+D.p].q++;saveD()}
+ else if(D.m!==undefined){const l=draft().lines;if(--l[+D.m].q<1)l.splice(+D.m,1);saveD()}
+ else if(D.n!==undefined){const l=draft().lines[+D.n],v=prompt("Note for kitchen",l.note);if(v!==null){l.note=v.trim().slice(0,80);saveD()}}
+ render()};
+$("tabs").onclick=e=>{const b=e.target.closest("button");if(!b)return;if(b.dataset.room!==undefined)room=+b.dataset.room;else cat=b.dataset.cat;render()};
+$("back").onclick=()=>{table=null;render()};
+$("who").onclick=()=>{const c=prompt("Type LOGOUT to sign out of this phone, or press OK to change waiter","");if(c===null)return;if(c.trim().toUpperCase()=="LOGOUT")return firebase.auth().signOut();who="";table=null;keep("w.who","");render()};
+$("send").onclick=()=>{const d=draft();if(!d.lines.length)return;
+ out.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,8),table,by:who,al:d.al,ts:Date.now(),lines:d.lines});
+ keep("w.out",out);delete drafts[table];saveD();table=null;render();flush();toast(navigator.onLine?"Order sent":"Saved. Sends when internet is back")};
+addEventListener("online",()=>{render();flush()});addEventListener("offline",render);setInterval(render,30000);
+</script></body></html>
